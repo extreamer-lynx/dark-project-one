@@ -1,0 +1,11 @@
+.DS_Store
+/node_modules/
+/KD87A-US/
+/ChangeColorNotes.md
+/UpdateNotes.MD
+/changeColor.js
+/package-lock.json
+/package.json
+/update.js
+/update1.js
+/usbTree.js
