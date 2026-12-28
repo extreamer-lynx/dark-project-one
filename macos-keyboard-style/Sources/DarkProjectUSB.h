@@ -22,9 +22,17 @@ typedef struct {
     uint8_t blue;
 } DPLightingValues;
 
+typedef NS_ENUM(uint8_t, DPKeyReportingStatus) {
+    DPKeyReportingUnavailable,
+    DPKeyReportingUnsupported,
+    DPKeyReportingOff,
+    DPKeyReportingOn,
+};
+
 typedef struct {
     uint8_t mode;
     DPLightingValues values;
+    DPKeyReportingStatus keyReporting;
 } DPLightingSnapshot;
 
 // A registry ID identifies one USB connection. Zero means no unique keyboard was found.

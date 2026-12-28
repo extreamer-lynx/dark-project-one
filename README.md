@@ -40,7 +40,9 @@ Image validation and all 583 image reports were tested offline. The macOS flashi
 
 ## USB diagnostics
 
-Run the app’s diagnostic command to read the active effect and catalog:
+On a wired KD87A-US with firmware v45, the menu bar menu shows whether the keyboard sends key states over its additional HID interface. Select the status to read it again. The check reads a firmware flag and leaves keyboard settings unchanged.
+
+The app’s diagnostic command shows the reporting status, active effect, and effect catalog.
 
 ```sh
 "macos-keyboard-style/build/Dark Project RGB.app/Contents/MacOS/DarkProjectRGB" --check-usb

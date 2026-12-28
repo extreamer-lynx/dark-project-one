@@ -15,10 +15,21 @@ typedef NS_ENUM(NSUInteger, DPLightingState) {
 
 static const NSTimeInterval DPWriteInterval = 0.09;
 
+static NSString *KeyReportingTitle(DPKeyReportingStatus status)
+{
+    switch (status) {
+        case DPKeyReportingOff: return @"Additional HID key reporting is off";
+        case DPKeyReportingOn: return @"Additional HID key reporting is on";
+        case DPKeyReportingUnsupported: return @"Additional HID key reporting status requires KD87A v45";
+        case DPKeyReportingUnavailable: return @"Additional HID key reporting status unavailable";
+    }
+}
+
 @interface KeyboardApp : NSObject <NSApplicationDelegate>
 @property NSWindow *window;
 @property NSStatusItem *statusItem;
 @property NSMenuItem *trayStatus;
+@property NSMenuItem *keyReportingMenu;
 @property NSMenuItem *trayEffects;
 @property NSMenuItem *profileMenu;
 @property NSMenuItem *firmwareMenu;
@@ -45,6 +56,7 @@ static const NSTimeInterval DPWriteInterval = 0.09;
 @property DPLightingValues values;
 @property DPLightingFields dirtyFields;
 @property DPLightingState state;
+@property DPKeyReportingStatus keyReporting;
 @property uint64_t keyboard;
 @property NSUInteger generation;
 @property BOOL busy;
@@ -83,6 +95,11 @@ static const NSTimeInterval DPWriteInterval = 0.09;
                                                 action:NULL keyEquivalent:@""];
     self.trayStatus.enabled = NO;
     [tray addItem:self.trayStatus];
+    self.keyReportingMenu = [tray addItemWithTitle:KeyReportingTitle(DPKeyReportingUnavailable)
+        action:@selector(reload:) keyEquivalent:@""];
+    self.keyReportingMenu.target = self;
+    self.keyReportingMenu.toolTip = @"Read the keyboard status again.";
+    self.keyReportingMenu.enabled = NO;
     [tray addItem:NSMenuItem.separatorItem];
     [tray addItemWithTitle:@"Open Settings…" action:@selector(showWindow:) keyEquivalent:@""].target = self;
     self.trayEffects = [tray addItemWithTitle:@"Effects" action:NULL keyEquivalent:@""];
@@ -298,6 +315,10 @@ static const NSTimeInterval DPWriteInterval = 0.09;
     }
     self.reload.hidden = self.state != DPFailed || self.firmwareFlow;
     self.reload.enabled = self.keyboard && !self.busy && !self.firmwareFlow && !editingProfile;
+    self.keyReportingMenu.enabled = self.reload.enabled && !self.pending && self.state != DPReading;
+    self.keyReportingMenu.title = self.flashing ? KeyReportingTitle(DPKeyReportingUnavailable) :
+        self.state == DPReading ? @"Reading additional HID key reporting status…" :
+        KeyReportingTitle(self.keyReporting);
     self.profileMenu.enabled = !self.firmwareFlow;
     self.firmwareMenu.enabled = !self.firmwareFlow && !self.busy && !self.pending && !editingProfile;
     self.profileEditor.available = !self.firmwareFlow && !self.busy && !self.pending;
@@ -340,6 +361,7 @@ static const NSTimeInterval DPWriteInterval = 0.09;
         self.dirtyFields = 0;
         self.selected = nil;
         self.settingsReady = NO;
+        self.keyReporting = DPKeyReportingUnavailable;
         self.effects = @[];
         [self rebuildEffectMenus];
     }
@@ -356,6 +378,9 @@ static const NSTimeInterval DPWriteInterval = 0.09;
 
 - (void)reload:(id)sender
 {
+    if (sender == self.keyReportingMenu && !self.keyReportingMenu.enabled) {
+        return;
+    }
     if (self.firmwareFlow || self.profileEditor.isBusy) {
         return;
     }
@@ -384,6 +409,7 @@ static const NSTimeInterval DPWriteInterval = 0.09;
                 [self startReading];
                 return;
             }
+            self.keyReporting = snapshot.keyReporting;
             if (ok) {
                 self.effects = catalog;
                 if (snapshot.mode < catalog.count) {
@@ -665,6 +691,7 @@ int main(int argc, const char *argv[])
                 return 1;
             }
             printf("Keyboard responded. Active effect: 0x%02x\n", (unsigned)snapshot.mode);
+            printf("%s\n", KeyReportingTitle(snapshot.keyReporting).UTF8String);
             for (DPEffect *effect in catalog) {
                 printf("%02x  %s\n", (unsigned)effect.mode, effect.firmwareName.UTF8String);
             }

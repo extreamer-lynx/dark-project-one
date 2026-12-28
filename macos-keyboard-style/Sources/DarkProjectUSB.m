@@ -1,4 +1,5 @@
 #import "DarkProjectEffects.h"
+#import "DarkProjectFirmware.h"
 #import <IOKit/hid/IOHIDLib.h>
 
 enum {
@@ -9,6 +10,7 @@ enum {
     DPReportHeaderLength = 8,
     DPSettingsLength = 9,
     DPDeviceInfoCommand = 0x01,
+    DPDeviceStateCommand = 0x02,
     DPEffectInfoCommand = 0x03,
     DPModeCommand = 0x04,
     DPSettingsCommand = 0x05,
@@ -19,6 +21,8 @@ enum {
     DPDeviceInfoLength = 90,
     DPEffectInfoLength = 62,
     DPEffectCountOffset = 80,
+    DPKeyReportingOffset = 8,
+    DPKeyReportingMask = 1 << 5,
 };
 
 enum {
@@ -122,10 +126,10 @@ static IOHIDDeviceRef OpenKeyboard(uint64_t identity, NSString **message)
     return device;
 }
 
-static BOOL SendReport(IOHIDDeviceRef device, uint8_t command, uint8_t index,
+static BOOL SendReport(IOHIDDeviceRef device, uint8_t command, uint8_t index, uint8_t offset,
                        const uint8_t *payload, uint16_t length, NSString **message)
 {
-    uint8_t report[DPReportLength] = {0, 0, 0, 0, (uint8_t)length, (uint8_t)(length >> 8), command, index};
+    uint8_t report[DPReportLength] = {offset, 0, 0, 0, (uint8_t)length, (uint8_t)(length >> 8), command, index};
     if (payload) {
         memcpy(report + DPReportHeaderLength, payload, length);
     }
@@ -138,11 +142,11 @@ static BOOL SendReport(IOHIDDeviceRef device, uint8_t command, uint8_t index,
     return result == kIOReturnSuccess;
 }
 
-static BOOL ReadReport(IOHIDDeviceRef device, uint8_t command, uint8_t index,
-                       uint8_t *payload, uint16_t length, NSString **message)
+static BOOL ReadReportAtOffset(IOHIDDeviceRef device, uint8_t command, uint8_t index,
+                               uint8_t offset, uint8_t *payload, uint16_t length, NSString **message)
 {
     command |= DPReadFlag;
-    if (!SendReport(device, command, index, NULL, length, message)) {
+    if (!SendReport(device, command, index, offset, NULL, length, message)) {
         return NO;
     }
 
@@ -154,7 +158,7 @@ static BOOL ReadReport(IOHIDDeviceRef device, uint8_t command, uint8_t index,
                     (unsigned)command, (unsigned)result];
         return NO;
     }
-    const uint8_t expected[DPReportHeaderLength] = {0, 0, 0, 0, (uint8_t)length, (uint8_t)(length >> 8), command, index};
+    const uint8_t expected[DPReportHeaderLength] = {offset, 0, 0, 0, (uint8_t)length, (uint8_t)(length >> 8), command, index};
     if (received < DPReportHeaderLength + length || memcmp(expected, report, sizeof(expected))) {
         *message = [NSString stringWithFormat:@"Unexpected reply to command 0x%02x.",
                     (unsigned)command];
@@ -162,6 +166,32 @@ static BOOL ReadReport(IOHIDDeviceRef device, uint8_t command, uint8_t index,
     }
     memcpy(payload, report + DPReportHeaderLength, length);
     return YES;
+}
+
+static BOOL ReadReport(IOHIDDeviceRef device, uint8_t command, uint8_t index,
+                       uint8_t *payload, uint16_t length, NSString **message)
+{
+    return ReadReportAtOffset(device, command, index, 0, payload, length, message);
+}
+
+static DPKeyReportingStatus ReadKeyReporting(IOHIDDeviceRef device)
+{
+    NSNumber *product = (__bridge NSNumber *)IOHIDDeviceGetProperty(device, CFSTR(kIOHIDProductIDKey));
+    NSNumber *version = (__bridge NSNumber *)IOHIDDeviceGetProperty(device, CFSTR(kIOHIDVersionNumberKey));
+    if (!product || !version) {
+        return DPKeyReportingUnavailable;
+    }
+    if (product.unsignedIntValue != DPFirmwarePID || version.unsignedIntValue != DPFirmwareVersion) {
+        return DPKeyReportingUnsupported;
+    }
+
+    // Command 0x82 reads the state byte used by the v45 matrix-report handler.
+    uint8_t flags;
+    NSString *message;
+    if (!ReadReportAtOffset(device, DPDeviceStateCommand, 0, DPKeyReportingOffset, &flags, 1, &message)) {
+        return DPKeyReportingUnavailable;
+    }
+    return (flags & DPKeyReportingMask) ? DPKeyReportingOn : DPKeyReportingOff;
 }
 
 static DPLightingValues DecodeSettings(const uint8_t settings[DPSettingsLength])
@@ -217,7 +247,7 @@ static BOOL UpdateSettings(IOHIDDeviceRef device, DPEffect *effect, DPLightingFi
     PatchSettings(updated, fields & effect.fields, values);
 
     if (memcmp(settings, updated, sizeof(settings))) {
-        if (!SendReport(device, DPSettingsCommand, effect.mode, updated, sizeof(updated), message) ||
+        if (!SendReport(device, DPSettingsCommand, effect.mode, 0, updated, sizeof(updated), message) ||
             !ReadReport(device, DPSettingsCommand, effect.mode, settings, sizeof(settings), message)) {
             return NO;
         }
@@ -266,12 +296,13 @@ static NSArray<DPEffect *> *ReadCatalog(IOHIDDeviceRef device, NSString **messag
 BOOL DPSyncLighting(uint64_t keyboard, NSArray<DPEffect *> **catalog, DPLightingSnapshot *snapshot,
                     NSString **message)
 {
+    *snapshot = (DPLightingSnapshot){0};
     IOHIDDeviceRef device = OpenKeyboard(keyboard, message);
     if (!device) {
         return NO;
     }
 
-    *snapshot = (DPLightingSnapshot){0};
+    snapshot->keyReporting = ReadKeyReporting(device);
     NSArray<DPEffect *> *effects = ReadCatalog(device, message);
     BOOL success = effects && ReadReport(device, DPModeCommand, 0, &snapshot->mode, 1, message);
     if (success && snapshot->mode < effects.count) {
@@ -290,7 +321,7 @@ static BOOL SelectEffect(IOHIDDeviceRef device, uint8_t mode, uint8_t active, NS
     if (active == mode) {
         return YES;
     }
-    if (!SendReport(device, DPModeCommand, 0, &mode, 1, message) ||
+    if (!SendReport(device, DPModeCommand, 0, 0, &mode, 1, message) ||
         !ReadReport(device, DPModeCommand, 0, &active, 1, message)) {
         return NO;
     }
@@ -374,7 +405,7 @@ static BOOL ReadActiveSlot(IOHIDDeviceRef device, uint8_t *active, NSString **me
 static BOOL SelectProfileSlot(IOHIDDeviceRef device, uint8_t slot, NSString **message)
 {
     uint8_t confirmed;
-    if (!SendReport(device, DPCustomSlotCommand, 0, &slot, 1, message) ||
+    if (!SendReport(device, DPCustomSlotCommand, 0, 0, &slot, 1, message) ||
         !ReadActiveSlot(device, &confirmed, message)) {
         return NO;
     }
@@ -437,7 +468,7 @@ static BOOL WriteProfile(IOHIDDeviceRef device, uint8_t slot, NSData *original, 
     }
     BOOL success = previous == slot || SelectProfileSlot(device, slot, message);
     if (success) {
-        success = SendReport(device, DPCustomProfileCommand, 0, edited.bytes, DPCustomProfileSize, message);
+        success = SendReport(device, DPCustomProfileCommand, 0, 0, edited.bytes, DPCustomProfileSize, message);
     }
     if (success) {
         NSData *confirmed = ReadProfile(device, slot, message);
